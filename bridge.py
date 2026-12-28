@@ -179,7 +179,7 @@ def main():
     from dingtalk_stream import AckMessage
 
     class BridgeHandler(dingtalk_stream.ChatbotHandler):
-        def process(self, callback_message):
+        async def process(self, callback_message):
             try:
                 handle_message(callback_message.data, inbox_url)
             except Exception:
