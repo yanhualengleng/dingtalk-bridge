@@ -39,6 +39,7 @@ logger = logging.getLogger("dingtalk-bridge")
 
 DEFAULT_RUNTIME_SECONDS = 5 * 3600 + 40 * 60  # 5h40m
 ACK_TEXT = "收到，处理中"
+LAST_SESSION = {"webhook": "", "expires": 0}
 UNSUPPORTED_TEXT = "暂不支持这种消息类型，请发文字。"
 
 
@@ -179,6 +180,9 @@ def handle_message(raw, inbox_url, email_cfg=None):
         logger.info("unsupported message type: %s", message["msgtype"])
         reply_text(message["sessionWebhook"], UNSUPPORTED_TEXT)
         return None
+    if message["sessionWebhook"]:
+        LAST_SESSION["webhook"] = message["sessionWebhook"]
+        LAST_SESSION["expires"] = message["sessionWebhookExpiredTime"] or 0
     payload = build_forward_payload(message)
     forward_payload(payload, inbox_url)
     if email_cfg:
@@ -247,8 +251,13 @@ def outbound_loop(client_id, client_secret, conversation_id, smtp_user, auth_cod
                     else:
                         body = msg.get_payload(decode=True).decode("utf-8", "replace")
                     if body.strip():
-                        send_group_message(client_id, client_secret,
-                                           conversation_id, body.strip())
+                        sent = False
+                        if LAST_SESSION["webhook"]:
+                            sent = reply_text(LAST_SESSION["webhook"], body.strip())
+                            logger.info("session webhook send ok=%s", sent)
+                        if not sent:
+                            send_group_message(client_id, client_secret,
+                                               conversation_id, body.strip())
                     imap.store(num, "+FLAGS", "\\Seen")
         except Exception as exc:
             logger.error("outbound poll failed error=%s", exc)
