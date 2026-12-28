@@ -28,6 +28,7 @@ jobs:
       SMTP_AUTH_CODE: ${{ secrets.GMAIL_APP_PASSWORD }}
       SMTP_HOST: "smtp.gmail.com"
       MAIL_TO: "parker-muse-8437@muse.ai"
+      DINGTALK_GROUP_CONVERSATION_ID: "cidAlpUR0YBRSZIAVkPXNd2gA=="
     steps:
       - uses: actions/checkout@v4
 
