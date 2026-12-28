@@ -10,6 +10,10 @@ Environment:
   DINGTALK_CLIENT_SECRET  app Client Secret (from GitHub Secrets only)
   MUSE_INBOX_URL          optional HTTPS endpoint that receives forwarded
                           message JSON; empty means log only
+  SMTP_USER               optional QQ mailbox used to email forwarded
+                          messages to Muse Mail
+  SMTP_AUTH_CODE          QQ mail SMTP authorization code (GitHub Secret)
+  MAIL_TO                 Muse Mail address receiving forwarded mail
   BRIDGE_RUNTIME_SECONDS  optional override of the self-exit deadline
 
 The process exits with code 0 after ~5h40m so a scheduled Actions run can
@@ -22,6 +26,8 @@ import os
 import sys
 import threading
 import urllib.request
+import smtplib
+from email.message import EmailMessage
 
 logger = logging.getLogger("dingtalk-bridge")
 
@@ -105,6 +111,35 @@ def forward_payload(payload, inbox_url, timeout=15):
         return False
 
 
+def forward_email(payload, smtp_user, smtp_auth_code, mail_to, timeout=30):
+    """Email the forwarded message to Muse Mail via QQ SMTP."""
+    if not (smtp_user and smtp_auth_code and mail_to):
+        return False
+    msg = EmailMessage()
+    msg["From"] = smtp_user
+    msg["To"] = mail_to
+    msg["Subject"] = "[钉钉转发] " + (payload.get("text") or "")[:60]
+    body = (
+        "这是 Lao 通过钉钉「小迪助手」发来的消息，请处理后把结果同步到钉钉群，"
+        "并在聊天里留记录。\n\n"
+        f"消息内容：{payload.get('text','')}\n"
+        f"发送者：{payload.get('sender',{}).get('nick','')}\n"
+        f"会话：{payload.get('conversationTitle','')}\n"
+        f"msgId：{payload.get('msgId','')}\n"
+    )
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=timeout) as smtp:
+            smtp.login(smtp_user, smtp_auth_code)
+            smtp.send_message(msg)
+        logger.info("emailed msgId=%s to=%s", payload.get("msgId"), mail_to)
+        return True
+    except Exception as exc:
+        logger.error("email forward failed msgId=%s error=%s",
+                     payload.get("msgId"), exc)
+        return False
+
+
 def reply_text(session_webhook, text, timeout=15):
     """Reply through the session webhook. Returns True on HTTP 2xx."""
     if not session_webhook:
@@ -128,7 +163,7 @@ def reply_text(session_webhook, text, timeout=15):
         return False
 
 
-def handle_message(raw, inbox_url):
+def handle_message(raw, inbox_url, email_cfg=None):
     """Handle one raw callback payload. Returns the forward payload or None."""
     message = parse_message(raw)
     logger.info("received msgtype=%s sender=%s conversation=%s",
@@ -140,6 +175,10 @@ def handle_message(raw, inbox_url):
         return None
     payload = build_forward_payload(message)
     forward_payload(payload, inbox_url)
+    if email_cfg:
+        forward_email(payload, email_cfg.get("user", ""),
+                      email_cfg.get("auth_code", ""),
+                      email_cfg.get("mail_to", ""))
     reply_text(message["sessionWebhook"], ACK_TEXT)
     return payload
 
@@ -163,6 +202,11 @@ def main():
     client_id = os.environ.get("DINGTALK_CLIENT_ID", "").strip()
     client_secret = os.environ.get("DINGTALK_CLIENT_SECRET", "").strip()
     inbox_url = os.environ.get("MUSE_INBOX_URL", "").strip()
+    email_cfg = {
+        "user": os.environ.get("SMTP_USER", "").strip(),
+        "auth_code": os.environ.get("SMTP_AUTH_CODE", "").strip(),
+        "mail_to": os.environ.get("MAIL_TO", "").strip(),
+    }
     if not client_id or not client_secret:
         logger.error("DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET not set")
         return 2
@@ -172,7 +216,7 @@ def main():
     schedule_self_exit(runtime)
     logger.info("starting DingTalk Stream bridge, self-exit in %ss, "
                 "inbox forwarding %s", runtime,
-                "on" if inbox_url else "off (log only)")
+                "on" if (inbox_url or email_cfg["auth_code"]) else "off (log only)")
 
     # Imported lazily so unit tests can import this module without the SDK.
     import dingtalk_stream
@@ -181,7 +225,7 @@ def main():
     class BridgeHandler(dingtalk_stream.ChatbotHandler):
         async def process(self, callback_message):
             try:
-                handle_message(callback_message.data, inbox_url)
+                handle_message(callback_message.data, inbox_url, email_cfg)
             except Exception:
                 logger.exception("failed to handle message")
             return AckMessage.STATUS_OK, "ok"
