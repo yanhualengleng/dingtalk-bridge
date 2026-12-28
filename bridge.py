@@ -111,7 +111,7 @@ def forward_payload(payload, inbox_url, timeout=15):
         return False
 
 
-def forward_email(payload, smtp_user, smtp_auth_code, mail_to, timeout=30):
+def forward_email(payload, smtp_user, smtp_auth_code, mail_to, smtp_host="smtp.qq.com", timeout=30):
     """Email the forwarded message to Muse Mail via QQ SMTP."""
     if not (smtp_user and smtp_auth_code and mail_to):
         return False
@@ -129,7 +129,7 @@ def forward_email(payload, smtp_user, smtp_auth_code, mail_to, timeout=30):
     )
     msg.set_content(body)
     try:
-        with smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=timeout) as smtp:
+        with smtplib.SMTP_SSL(smtp_host, 465, timeout=timeout) as smtp:
             smtp.login(smtp_user, smtp_auth_code)
             smtp.send_message(msg)
         logger.info("emailed msgId=%s to=%s", payload.get("msgId"), mail_to)
@@ -178,7 +178,8 @@ def handle_message(raw, inbox_url, email_cfg=None):
     if email_cfg:
         forward_email(payload, email_cfg.get("user", ""),
                       email_cfg.get("auth_code", ""),
-                      email_cfg.get("mail_to", ""))
+                      email_cfg.get("mail_to", ""),
+                      email_cfg.get("host", "smtp.qq.com"))
     reply_text(message["sessionWebhook"], ACK_TEXT)
     return payload
 
@@ -206,6 +207,7 @@ def main():
         "user": os.environ.get("SMTP_USER", "").strip(),
         "auth_code": os.environ.get("SMTP_AUTH_CODE", "").strip(),
         "mail_to": os.environ.get("MAIL_TO", "").strip(),
+        "host": os.environ.get("SMTP_HOST", "smtp.qq.com").strip(),
     }
     if not client_id or not client_secret:
         logger.error("DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET not set")
