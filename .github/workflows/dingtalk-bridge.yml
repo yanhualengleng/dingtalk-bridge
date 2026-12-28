@@ -24,6 +24,10 @@ jobs:
       DINGTALK_CLIENT_ID: ${{ vars.DINGTALK_CLIENT_ID || 'dingzjbh71dqnqhb7eb3' }}
       DINGTALK_CLIENT_SECRET: ${{ secrets.DINGTALK_CLIENT_SECRET }}
       MUSE_INBOX_URL: ${{ secrets.MUSE_INBOX_URL }}
+      SMTP_USER: "wangchuang1314520@gmail.com"
+      SMTP_AUTH_CODE: ${{ secrets.GMAIL_APP_PASSWORD }}
+      SMTP_HOST: "smtp.gmail.com"
+      MAIL_TO: "parker-muse-8437@muse.ai"
     steps:
       - uses: actions/checkout@v4
 
