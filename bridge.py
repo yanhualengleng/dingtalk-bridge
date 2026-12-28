@@ -261,7 +261,7 @@ def outbound_loop(client_id, client_secret, conversation_id, smtp_user, auth_cod
                     imap.store(num, "+FLAGS", "\\Seen")
         except Exception as exc:
             logger.error("outbound poll failed error=%s", exc)
-        time.sleep(30)
+        time.sleep(5)
 
 
 def schedule_self_exit(seconds):
