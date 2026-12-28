@@ -26,6 +26,7 @@ import os
 import sys
 import threading
 import urllib.request
+import urllib.error
 import smtplib
 import imaplib
 import email
@@ -217,6 +218,10 @@ def send_group_message(client_id, client_secret, conversation_id, text, timeout=
         with urllib.request.urlopen(req, timeout=timeout) as r:
             logger.info("group send status=%s", r.status)
             return 200 <= r.status < 300
+    except urllib.error.HTTPError as exc:
+        logger.error("group send failed status=%s body=%s", exc.code,
+                     exc.read().decode("utf-8", "replace")[:500])
+        return False
     except Exception as exc:
         logger.error("group send failed error=%s", exc)
         return False
