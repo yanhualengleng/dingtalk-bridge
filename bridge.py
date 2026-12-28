@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""DingTalk Stream bridge for GitHub Actions.
+
+Receives robot messages over DingTalk Stream mode, forwards text messages
+as JSON to MUSE_INBOX_URL (when set), and immediately replies
+"收到，处理中" through the message's sessionWebhook.
+
+Environment:
+  DINGTALK_CLIENT_ID      app Client ID (identifier, not a secret)
+  DINGTALK_CLIENT_SECRET  app Client Secret (from GitHub Secrets only)
+  MUSE_INBOX_URL          optional HTTPS endpoint that receives forwarded
+                          message JSON; empty means log only
+  BRIDGE_RUNTIME_SECONDS  optional override of the self-exit deadline
+
+The process exits with code 0 after ~5h40m so a scheduled Actions run can
+take over before the 6-hour job limit.
+"""
+
+import json
+import logging
+import os
+import sys
+import threading
+import urllib.request
+
+logger = logging.getLogger("dingtalk-bridge")
+
+DEFAULT_RUNTIME_SECONDS = 5 * 3600 + 40 * 60  # 5h40m
+ACK_TEXT = "收到，处理中"
+UNSUPPORTED_TEXT = "暂不支持这种消息类型，请发文字。"
+
+
+def parse_message(raw):
+    """Normalize a DingTalk chatbot callback payload (dict or JSON str).
+
+    Returns a plain dict; never raises on missing fields.
+    """
+    if isinstance(raw, (str, bytes)):
+        raw = json.loads(raw)
+    if not isinstance(raw, dict):
+        raw = {}
+    text = ""
+    text_obj = raw.get("text")
+    if isinstance(text_obj, dict):
+        text = str(text_obj.get("content") or "").strip()
+    return {
+        "msgtype": raw.get("msgtype") or "",
+        "text": text,
+        "senderNick": raw.get("senderNick") or "",
+        "senderId": raw.get("senderId") or "",
+        "senderStaffId": raw.get("senderStaffId") or "",
+        "conversationId": raw.get("conversationId") or "",
+        "conversationType": raw.get("conversationType") or "",
+        "conversationTitle": raw.get("conversationTitle") or "",
+        "msgId": raw.get("msgId") or "",
+        "createAt": raw.get("createAt"),
+        "sessionWebhook": raw.get("sessionWebhook") or "",
+        "sessionWebhookExpiredTime": raw.get("sessionWebhookExpiredTime"),
+        "robotCode": raw.get("robotCode") or "",
+    }
+
+
+def build_forward_payload(message):
+    """Build the JSON payload forwarded to MUSE_INBOX_URL."""
+    return {
+        "source": "dingtalk-stream",
+        "msgtype": message["msgtype"],
+        "text": message["text"],
+        "sender": {
+            "nick": message["senderNick"],
+            "senderId": message["senderId"],
+            "staffId": message["senderStaffId"],
+        },
+        "conversationId": message["conversationId"],
+        "conversationType": message["conversationType"],
+        "conversationTitle": message["conversationTitle"],
+        "msgId": message["msgId"],
+        "createAt": message["createAt"],
+        "sessionWebhook": message["sessionWebhook"],
+        "sessionWebhookExpiredTime": message["sessionWebhookExpiredTime"],
+        "robotCode": message["robotCode"],
+    }
+
+
+def forward_payload(payload, inbox_url, timeout=15):
+    """POST payload JSON to inbox_url. Returns True on HTTP 2xx."""
+    if not inbox_url:
+        logger.info("MUSE_INBOX_URL empty, log only: %s",
+                    json.dumps(payload, ensure_ascii=False))
+        return False
+    request = urllib.request.Request(
+        inbox_url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            ok = 200 <= response.status < 300
+            logger.info("forwarded msgId=%s status=%s", payload.get("msgId"),
+                        response.status)
+            return ok
+    except Exception as exc:  # keep the bridge alive on forward failure
+        logger.error("forward failed msgId=%s error=%s", payload.get("msgId"), exc)
+        return False
+
+
+def reply_text(session_webhook, text, timeout=15):
+    """Reply through the session webhook. Returns True on HTTP 2xx."""
+    if not session_webhook:
+        logger.warning("no sessionWebhook, cannot reply")
+        return False
+    body = json.dumps(
+        {"msgtype": "text", "text": {"content": text}},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        session_webhook,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return 200 <= response.status < 300
+    except Exception as exc:
+        logger.error("reply failed error=%s", exc)
+        return False
+
+
+def handle_message(raw, inbox_url):
+    """Handle one raw callback payload. Returns the forward payload or None."""
+    message = parse_message(raw)
+    logger.info("received msgtype=%s sender=%s conversation=%s",
+                message["msgtype"], message["senderNick"],
+                message["conversationId"])
+    if message["msgtype"] != "text" or not message["text"]:
+        logger.info("unsupported message type: %s", message["msgtype"])
+        reply_text(message["sessionWebhook"], UNSUPPORTED_TEXT)
+        return None
+    payload = build_forward_payload(message)
+    forward_payload(payload, inbox_url)
+    reply_text(message["sessionWebhook"], ACK_TEXT)
+    return payload
+
+
+def schedule_self_exit(seconds):
+    def _exit():
+        logger.info("runtime limit reached (%ss), exiting 0 for next run", seconds)
+        os._exit(0)
+
+    timer = threading.Timer(seconds, _exit)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    client_id = os.environ.get("DINGTALK_CLIENT_ID", "").strip()
+    client_secret = os.environ.get("DINGTALK_CLIENT_SECRET", "").strip()
+    inbox_url = os.environ.get("MUSE_INBOX_URL", "").strip()
+    if not client_id or not client_secret:
+        logger.error("DINGTALK_CLIENT_ID / DINGTALK_CLIENT_SECRET not set")
+        return 2
+
+    runtime = int(os.environ.get("BRIDGE_RUNTIME_SECONDS",
+                                 DEFAULT_RUNTIME_SECONDS))
+    schedule_self_exit(runtime)
+    logger.info("starting DingTalk Stream bridge, self-exit in %ss, "
+                "inbox forwarding %s", runtime,
+                "on" if inbox_url else "off (log only)")
+
+    # Imported lazily so unit tests can import this module without the SDK.
+    import dingtalk_stream
+    from dingtalk_stream import AckMessage
+
+    class BridgeHandler(dingtalk_stream.ChatbotHandler):
+        def process(self, callback_message):
+            try:
+                handle_message(callback_message.data, inbox_url)
+            except Exception:
+                logger.exception("failed to handle message")
+            return AckMessage.STATUS_OK, "ok"
+
+    credential = dingtalk_stream.Credential(client_id, client_secret)
+    client = dingtalk_stream.DingTalkStreamClient(credential)
+    client.register_callback_handler(
+        dingtalk_stream.chatbot.ChatbotMessage.TOPIC, BridgeHandler())
+    client.start_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
