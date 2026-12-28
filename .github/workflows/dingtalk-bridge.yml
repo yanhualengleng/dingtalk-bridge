@@ -1,0 +1,38 @@
+name: DingTalk Bridge
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Every 5 hours (UTC). Each run self-exits after ~5h40m; the
+    # concurrency group queues the next run instead of overlapping.
+    - cron: "0 */5 * * *"
+
+concurrency:
+  group: dingtalk-bridge
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      # Client ID is a public identifier. Prefer the repository variable
+      # DINGTALK_CLIENT_ID; fall back to the literal value below.
+      DINGTALK_CLIENT_ID: ${{ vars.DINGTALK_CLIENT_ID || 'dingzjbh71dqnqhb7eb3' }}
+      DINGTALK_CLIENT_SECRET: ${{ secrets.DINGTALK_CLIENT_SECRET }}
+      MUSE_INBOX_URL: ${{ secrets.MUSE_INBOX_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install "dingtalk-stream==0.24.3"
+
+      - name: Run DingTalk Stream bridge
+        run: python bridge.py
