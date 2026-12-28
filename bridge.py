@@ -27,6 +27,11 @@ import sys
 import threading
 import urllib.request
 import smtplib
+import imaplib
+import email
+from email.header import decode_header
+import time
+import urllib.parse
 from email.message import EmailMessage
 
 logger = logging.getLogger("dingtalk-bridge")
@@ -184,6 +189,67 @@ def handle_message(raw, inbox_url, email_cfg=None):
     return payload
 
 
+def get_access_token(client_id, client_secret, timeout=15):
+    req = urllib.request.Request(
+        "https://api.dingtalk.com/v1.0/oauth2/accessToken",
+        data=json.dumps({"appKey": client_id, "appSecret": client_secret}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode()).get("accessToken", "")
+
+
+def send_group_message(client_id, client_secret, conversation_id, text, timeout=15):
+    token = get_access_token(client_id, client_secret, timeout)
+    if not token:
+        return False
+    body = {
+        "robotCode": client_id,
+        "openConversationId": conversation_id,
+        "msgKey": "sampleMarkdown",
+        "msgParam": json.dumps({"title": text[:40], "text": text}, ensure_ascii=False),
+    }
+    req = urllib.request.Request(
+        "https://api.dingtalk.com/v1.0/robot/groupMessages/send",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "x-acs-dingtalk-access-token": token}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            logger.info("group send status=%s", r.status)
+            return 200 <= r.status < 300
+    except Exception as exc:
+        logger.error("group send failed error=%s", exc)
+        return False
+
+
+def outbound_loop(client_id, client_secret, conversation_id, smtp_user, auth_code):
+    """Poll Gmail IMAP for [钉钉推送] mails and send them to the group."""
+    while True:
+        try:
+            with imaplib.IMAP4_SSL("imap.gmail.com", 993) as imap:
+                imap.login(smtp_user, auth_code)
+                imap.select("INBOX")
+                _, data = imap.search(None, 'UNSEEN SUBJECT "dingtalk-push"')
+                for num in (data[0].split() if data and data[0] else []):
+                    _, msg_data = imap.fetch(num, "(RFC822)")
+                    msg = email.message_from_bytes(msg_data[0][1])
+                    body = ""
+                    if msg.is_multipart():
+                        for part in msg.walk():
+                            if part.get_content_type() == "text/plain":
+                                body = part.get_payload(decode=True).decode("utf-8", "replace")
+                                break
+                    else:
+                        body = msg.get_payload(decode=True).decode("utf-8", "replace")
+                    if body.strip():
+                        send_group_message(client_id, client_secret,
+                                           conversation_id, body.strip())
+                    imap.store(num, "+FLAGS", "\\Seen")
+        except Exception as exc:
+            logger.error("outbound poll failed error=%s", exc)
+        time.sleep(30)
+
+
 def schedule_self_exit(seconds):
     def _exit():
         logger.info("runtime limit reached (%ss), exiting 0 for next run", seconds)
@@ -232,6 +298,12 @@ def main():
                 logger.exception("failed to handle message")
             return AckMessage.STATUS_OK, "ok"
 
+    conversation_id = os.environ.get("DINGTALK_GROUP_CONVERSATION_ID", "").strip()
+    if conversation_id and email_cfg["auth_code"]:
+        threading.Thread(target=outbound_loop, daemon=True, args=(
+            client_id, client_secret, conversation_id,
+            email_cfg["user"], email_cfg["auth_code"])).start()
+        logger.info("outbound push polling on")
     credential = dingtalk_stream.Credential(client_id, client_secret)
     client = dingtalk_stream.DingTalkStreamClient(credential)
     client.register_callback_handler(
