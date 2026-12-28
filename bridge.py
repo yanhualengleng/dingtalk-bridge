@@ -232,35 +232,46 @@ def send_group_message(client_id, client_secret, conversation_id, text, timeout=
 
 
 def outbound_loop(client_id, client_secret, conversation_id, smtp_user, auth_code):
-    """Poll Gmail IMAP for [钉钉推送] mails and send them to the group."""
+    """Persistent IMAP connection; poll search every 5s, delete push mails."""
+    imap = None
     while True:
         try:
-            with imaplib.IMAP4_SSL("imap.gmail.com", 993) as imap:
+            if imap is None:
+                imap = imaplib.IMAP4_SSL("imap.gmail.com", 993)
                 imap.login(smtp_user, auth_code)
                 imap.select("INBOX")
-                _, data = imap.search(None, 'UNSEEN SUBJECT "dingtalk-push"')
-                for num in (data[0].split() if data and data[0] else []):
-                    _, msg_data = imap.fetch(num, "(RFC822)")
-                    msg = email.message_from_bytes(msg_data[0][1])
-                    body = ""
-                    if msg.is_multipart():
-                        for part in msg.walk():
-                            if part.get_content_type() == "text/plain":
-                                body = part.get_payload(decode=True).decode("utf-8", "replace")
-                                break
-                    else:
-                        body = msg.get_payload(decode=True).decode("utf-8", "replace")
-                    if body.strip():
-                        sent = False
-                        if LAST_SESSION["webhook"]:
-                            sent = reply_text(LAST_SESSION["webhook"], body.strip())
-                            logger.info("session webhook send ok=%s", sent)
-                        if not sent:
-                            send_group_message(client_id, client_secret,
-                                               conversation_id, body.strip())
-                    imap.store(num, "+FLAGS", "\\Seen")
+                logger.info("outbound imap connected")
+            _, data = imap.search(None, 'UNSEEN SUBJECT "dingtalk-push"')
+            for num in (data[0].split() if data and data[0] else []):
+                _, msg_data = imap.fetch(num, "(RFC822)")
+                msg = email.message_from_bytes(msg_data[0][1])
+                body = ""
+                if msg.is_multipart():
+                    for part in msg.walk():
+                        if part.get_content_type() == "text/plain":
+                            body = part.get_payload(decode=True).decode("utf-8", "replace")
+                            break
+                else:
+                    body = msg.get_payload(decode=True).decode("utf-8", "replace")
+                if body.strip():
+                    sent = False
+                    if LAST_SESSION["webhook"]:
+                        sent = reply_text(LAST_SESSION["webhook"], body.strip())
+                        logger.info("session webhook send ok=%s", sent)
+                    if not sent:
+                        send_group_message(client_id, client_secret,
+                                           conversation_id, body.strip())
+                imap.store(num, "+FLAGS", "\\Deleted")
+            imap.expunge()
         except Exception as exc:
             logger.error("outbound poll failed error=%s", exc)
+            try:
+                if imap:
+                    imap.logout()
+            except Exception:
+                pass
+            imap = None
+            time.sleep(15)
         time.sleep(5)
 
 
