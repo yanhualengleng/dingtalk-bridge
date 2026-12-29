@@ -275,6 +275,36 @@ def outbound_loop(client_id, client_secret, conversation_id, smtp_user, auth_cod
         time.sleep(5)
 
 
+def outbound_loop_queue(client_id, client_secret, conversation_id,
+                        queue_url, push_token):
+    """Long-poll the Muse push queue (ngrok inbound); send to DingTalk.
+
+    queue_url is the public base URL of the queue server; the token is
+    passed as a query param the server checks. Falls back to the session
+    webhook first, then the group robot API, same as the IMAP loop.
+    """
+    url = queue_url.rstrip("/") + "/next?token=" + urllib.parse.quote(push_token)
+    while True:
+        try:
+            req = urllib.request.Request(
+                url, headers={"ngrok-skip-browser-warning": "1"})
+            with urllib.request.urlopen(req, timeout=40) as r:
+                if r.status == 204:
+                    continue
+                body = r.read().decode("utf-8", "replace").strip()
+            if body:
+                sent = False
+                if LAST_SESSION["webhook"]:
+                    sent = reply_text(LAST_SESSION["webhook"], body)
+                    logger.info("queue session webhook send ok=%s", sent)
+                if not sent:
+                    send_group_message(client_id, client_secret,
+                                       conversation_id, body)
+        except Exception as exc:
+            logger.error("queue long-poll failed error=%s", exc)
+            time.sleep(10)
+
+
 def schedule_self_exit(seconds):
     def _exit():
         logger.info("runtime limit reached (%ss), exiting 0 for next run", seconds)
@@ -324,7 +354,14 @@ def main():
             return AckMessage.STATUS_OK, "ok"
 
     conversation_id = os.environ.get("DINGTALK_GROUP_CONVERSATION_ID", "").strip()
-    if conversation_id and email_cfg["auth_code"]:
+    queue_url = os.environ.get("PUSH_QUEUE_URL", "").strip()
+    push_token = os.environ.get("PUSH_TOKEN", "").strip()
+    if conversation_id and queue_url and push_token:
+        threading.Thread(target=outbound_loop_queue, daemon=True, args=(
+            client_id, client_secret, conversation_id,
+            queue_url, push_token)).start()
+        logger.info("outbound push queue long-poll on")
+    elif conversation_id and email_cfg["auth_code"]:
         threading.Thread(target=outbound_loop, daemon=True, args=(
             client_id, client_secret, conversation_id,
             email_cfg["user"], email_cfg["auth_code"])).start()
