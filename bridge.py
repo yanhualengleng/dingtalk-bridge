@@ -170,7 +170,31 @@ def reply_text(session_webhook, text, timeout=15):
         return False
 
 
-def handle_message(raw, inbox_url, email_cfg=None):
+def forward_direct(payload, queue_url, push_token, timeout=10):
+    """POST inbound message to Muse queue server /inbound. True on 2xx."""
+    if not (queue_url and push_token):
+        return False
+    request = urllib.request.Request(
+        queue_url.rstrip("/") + "/inbound",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "X-Push-Token": push_token,
+                 "ngrok-skip-browser-warning": "1"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            ok = 200 <= response.status < 300
+            logger.info("direct inbound msgId=%s status=%s",
+                        payload.get("msgId"), response.status)
+            return ok
+    except Exception as exc:
+        logger.error("direct inbound failed msgId=%s error=%s",
+                     payload.get("msgId"), exc)
+        return False
+
+
+def handle_message(raw, inbox_url, email_cfg=None, direct_cfg=None):
     """Handle one raw callback payload. Returns the forward payload or None."""
     message = parse_message(raw)
     logger.info("received msgtype=%s sender=%s conversation=%s",
@@ -184,13 +208,19 @@ def handle_message(raw, inbox_url, email_cfg=None):
         LAST_SESSION["webhook"] = message["sessionWebhook"]
         LAST_SESSION["expires"] = message["sessionWebhookExpiredTime"] or 0
     payload = build_forward_payload(message)
-    forward_payload(payload, inbox_url)
-    if email_cfg:
-        forward_email(payload, email_cfg.get("user", ""),
-                      email_cfg.get("auth_code", ""),
-                      email_cfg.get("mail_to", ""),
-                      email_cfg.get("host", "smtp.qq.com"))
-    reply_text(message["sessionWebhook"], ACK_TEXT)
+    direct_ok = False
+    if direct_cfg:
+        direct_ok = forward_direct(payload, direct_cfg.get("queue_url", ""),
+                                   direct_cfg.get("push_token", ""))
+    if not direct_ok:
+        # Email fallback only when direct delivery failed (avoid duplicates).
+        forward_payload(payload, inbox_url)
+        if email_cfg:
+            forward_email(payload, email_cfg.get("user", ""),
+                          email_cfg.get("auth_code", ""),
+                          email_cfg.get("mail_to", ""),
+                          email_cfg.get("host", "smtp.qq.com"))
+        reply_text(message["sessionWebhook"], ACK_TEXT)
     return payload
 
 
@@ -345,10 +375,16 @@ def main():
     import dingtalk_stream
     from dingtalk_stream import AckMessage
 
+    direct_cfg = {
+        "queue_url": os.environ.get("PUSH_QUEUE_URL", "").strip(),
+        "push_token": os.environ.get("PUSH_TOKEN", "").strip(),
+    }
+
     class BridgeHandler(dingtalk_stream.ChatbotHandler):
         async def process(self, callback_message):
             try:
-                handle_message(callback_message.data, inbox_url, email_cfg)
+                handle_message(callback_message.data, inbox_url, email_cfg,
+                               direct_cfg)
             except Exception:
                 logger.exception("failed to handle message")
             return AckMessage.STATUS_OK, "ok"
