@@ -29,6 +29,8 @@ jobs:
       SMTP_HOST: "smtp.gmail.com"
       MAIL_TO: "parker-muse-8437@muse.ai"
       DINGTALK_GROUP_CONVERSATION_ID: "cidAlpUR0YBRSZIAVkPXNd2gA=="
+      PUSH_QUEUE_URL: ${{ secrets.PUSH_QUEUE_URL }}
+      PUSH_TOKEN: ${{ secrets.PUSH_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
